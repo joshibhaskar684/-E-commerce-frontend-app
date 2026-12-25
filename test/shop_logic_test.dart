@@ -6,8 +6,10 @@ import 'package:quick/models/address.dart';
 import 'package:quick/models/cart.dart';
 import 'package:quick/models/order.dart';
 import 'package:quick/models/payment.dart';
+import 'package:quick/models/product.dart';
 import 'package:quick/models/review.dart';
 import 'package:quick/providers/cart_provider.dart';
+import 'package:quick/screens/products/product_filter_sheet.dart';
 
 /// Logic copied from the website (checkout coupons, cart messages, orders,
 /// reviews), checked without a backend.
@@ -140,6 +142,33 @@ void main() {
       expect(stats.total, 0);
       expect(stats.average, 0);
       expect(stats.recommendPercent, 0);
+    });
+  });
+
+  group('product filters (website Filters panel)', () {
+    final products = [
+      ProductSummary.fromJson({'id': 'a', 'name': 'Phone', 'brand': 'Nova ', 'categoryPath': ['Electronics', 'Mobiles']}),
+      ProductSummary.fromJson({'id': 'b', 'name': 'Shirt', 'brand': 'aurora wear', 'categoryPath': ['Fashion']}),
+      ProductSummary.fromJson({'id': 'c', 'name': 'Case', 'brand': 'nova', 'categoryPath': ['Electronics']}),
+      ProductSummary.fromJson({'id': 'd', 'name': 'Mug'}),
+    ];
+    List<String> ids({String? brand, String? category}) =>
+        [for (final p in products) if (matchesFilters(p, brand: brand, category: category)) p.id];
+
+    test('brands are listed once each, A to Z', () {
+      expect(brandsOf(products), ['aurora wear', 'Nova']);
+    });
+
+    test('brand and category match ignoring case and spaces', () {
+      expect(ids(brand: 'NOVA'), ['a', 'c']);
+      expect(ids(category: ' mobiles'), ['a']);
+      expect(ids(brand: 'nova', category: 'fashion'), isEmpty);
+      expect(ids(), ['a', 'b', 'c', 'd']);
+    });
+
+    test('an empty filter set means "nothing chosen"', () {
+      expect(const ProductFilters().isEmpty, isTrue);
+      expect(const ProductFilters(brand: 'Nova').isEmpty, isFalse);
     });
   });
 

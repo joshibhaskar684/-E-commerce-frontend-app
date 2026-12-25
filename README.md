@@ -38,7 +38,7 @@ This README covers everything needed to set it up and run it **on a real Android
 | **Home** | Brand header + search, auto-playing banners, category shortcuts, "Top in Electronics" / "Trending in Fashion" rows, infinite "Explore all products" grid, AI promo | `GET /products/page`, `GET /products/page/category/main` |
 | **Categories** | Category tree with a left rail and sub-category chips; falls back to the website's featured categories if the tree is empty | `GET /products/category/tree` |
 | **Search** | Live suggestions (400 ms debounce like the website), recent searches, popular searches | `GET /products/suggestions`, `GET /products/page/query/main` |
-| **Product list** | Promo strip, category chips (All, Clothing, Footwear, …), 2-column grid, infinite scroll, pull-to-refresh, sort (Relevance / Price: Low to High / Price: High to Low / Biggest Discount), "N products" count, skeleton loaders | `/products/page*` |
+| **Product list** | Promo strip, category chips (All, Clothing, Footwear, …), 2-column grid, infinite scroll, pull-to-refresh, sort (Relevance / Price: Low to High / Price: High to Low / Biggest Discount), **Filters sheet** (category tree from the backend + brands of the loaded products, *Clear all* / *Apply*), "N products" count, skeleton loaders | `/products/page*`, `GET /products/category/tree` |
 | **Product details** | Swipeable gallery with pinch-zoom, price & discount, "Only N left in stock", **Add to cart → "Added to your cart" sheet**, **in-cart − / + stepper** (stops at stock), "2 in your cart · 5 items total" notice, Buy now, delivery & services, coupons for this order, colour, seller, description, specifications, ratings with **All reviews / Rate product** | `GET /products/{id}`, `POST /cart/item/add`, `PUT /cart/item`, `DELETE /cart/item/{id}` |
 | **Cart** | Units count, − / + that update instantly and save after 0.6 s ("Saving..."), stock limit per product ("Only N in stock"), remove, clear cart, order summary (price, discount, delivery, taxes & GST, total, "You will save ₹X"), trust badges | `GET /cart`, `PUT /cart/item`, `DELETE /cart/item/{id}`, `DELETE /cart/clear`, `GET /products/{id}` (stock) |
 | **Checkout** | 3 steps like the website: **1. Delivery address** (saved addresses + addresses from past orders, add new, Home/Work, default), **2. Review items**, **3. Payment** (UPI / Card / Net banking / Wallet through the **Razorpay checkout inside the app**, or **Cash on Delivery** with a captcha), coupons (QUICK50, WELCOME10, FREESHIP), retry a pending payment, order success page | `POST /order`, `POST /payment/initiate`, `POST /payment/verify`, `GET /payment/poll/{orderId}`, `POST /order/{id}/cancel` |
@@ -124,7 +124,8 @@ app/
 │   │   ├── account/                  ←   account, orders, order_details, wishlist, server settings
 │   │   ├── reviews/reviews_screen.dart
 │   │   ├── policies/policies_screen.dart ← policy list + one policy page
-│   │   └── …                         ←   home, categories, search, products, cart, auth, ai, shell
+│   │   ├── products/                 ←   product list, product_filter_sheet (Filters), product details
+│   │   └── …                         ←   home, categories, search, cart, auth, ai, shell
 │   └── widgets/                      ← reusable UI (ProductCard, NetImage, PriceRow, skeletons,
 │                                         shop_widgets: promo strip, status pills, stars, trust badges)
 ├── assets/
@@ -137,7 +138,10 @@ app/
 │       └── src/main/
 │           ├── AndroidManifest.xml   ← app name "Quick", INTERNET permission
 │           └── res/xml/network_security_config.xml  ← allows http:// to your PC
-├── test/widget_test.dart             ← unit tests (formatting, validators, models, JWT)
+├── test/
+│   ├── widget_test.dart              ← unit tests (formatting, validators, models, JWT)
+│   ├── shop_logic_test.dart          ← coupons, cart maths, orders, reviews, policies, filters
+│   └── product_filter_sheet_test.dart ← opens the Filters sheet and taps through it
 └── pubspec.yaml                      ← dependencies, assets, icon & splash config
 ```
 
@@ -149,6 +153,7 @@ app/
 | `src/redux-store/user/action.js` | `lib/services/auth_service.dart` + `lib/providers/auth_provider.dart` |
 | `src/redux-store/products/action.js` | `lib/services/product_service.dart` |
 | `src/redux-store/Categories/action.js` | `ProductService.getCategoryTree()` |
+| `app/(public)/products/ProductsClient.jsx`, `components/Products/Sidebar/**` (sort + Filters) | `lib/screens/products/product_list_screen.dart` + `product_filter_sheet.dart` |
 | `src/redux-store/cart/action.js` | `lib/services/cart_service.dart` + `lib/providers/cart_provider.dart` |
 | `src/redux-store/checkout/action.js` | `lib/services/order_service.dart`, `payment_service.dart` + `lib/providers/checkout_provider.dart` |
 | `app/(public)/(account)/account/checkout/page.jsx` | `lib/screens/checkout/checkout_screen.dart` (+ `address_form.dart`, `order_success_screen.dart`) |
@@ -491,7 +496,7 @@ the gateway routes from the section above added.
 
 | # | Where | Do this | You should see |
 |---|---|---|---|
-| 1 | Home → *View all* / Categories | Open a category, tap the **chips** (All, Clothing, Footwear, …), open **Sort** | List reloads per chip; "N products"; sort labels like the website |
+| 1 | Home → *View all* / Categories | Open a category, tap the **chips** (All, Clothing, Footwear, …), open **Sort**, then **Filters**: open a branch with **+**, tick a sub-category or a brand, **Apply** | List reloads per chip and per sub-category; a brand shows "Showing N of M products" and a removable *Brand* chip; sort labels like the website |
 | 2 | Any product | Tap ♥ while **logged out** | "Please login first to save items to your wishlist" + **LOGIN** |
 | 3 | Product page (logged in) | **Add to cart** | "Added to your cart" sheet with *Items in cart* and *This item subtotal* |
 | 4 | Product page | Use **− IN CART +** | Quantity changes; "+" stops at the stock; green "N in your cart · M items total" bar |
@@ -596,7 +601,7 @@ All paths go to the API Gateway (`<baseUrl>` = `http://localhost:8085`). 🔒 = 
 | `GET /products/page/category/main?category&pageno&pagesize` | – | `category` must be in the product's `categoryPath` | `Page<ProductsDto>` | Category lists, home rows |
 | `GET /products/page/query/main?query&pageno&pagesize` | – | name contains `query` (case-insensitive) | `Page<ProductsDto>` | Search results |
 | `GET /products/suggestions?q` | – | – | list of names/objects | Search suggestions |
-| `GET /products/category/tree` | – | – | `[{id, name, children:[…]}]` | Categories |
+| `GET /products/category/tree` | – | – | `[{id, name, children:[…]}]` | Categories tab, Filters sheet |
 | `GET /products/{id}` | – | – | full `Product` document | Product details |
 | `GET /cart` | 🔒 | – | `{id, userId, items:[…], summary:{subTotal, discount, deliveryFee, tax, totalAmount}}` | Cart |
 | `POST /cart/item/add` | 🔒 | `{productId, quantity, productName, productImage, price}` | Cart | Add to cart / Buy now |
@@ -679,6 +684,11 @@ These are backend issues (not in this app) that affect both the app and the webs
    added automatically) and keeps reviews in memory, starting from the website's sample reviews.
 4. **Profile role**: `/auth/profile` doesn't return `role`; the app reads it from the JWT `roles`
    claim instead.
+5. **Colour filter**: the website's Filters panel lists colours, but the products list API
+   (`ProductsDto`) doesn't return a product's `color`, and the list endpoints take no filter
+   parameters. So the app's Filters sheet offers the category tree (filtered by the server) and
+   brands (filtered on the phone from the products loaded so far), but not colours. On the website,
+   *Apply* in the Filters panel only logs the choice for now.
 
 > ✅ Fixed in the backend: `CartService.addItem()` used to compare a `String` with an `Optional`, so
 > add-to-cart always failed. It now checks `product.isEmpty()`.
