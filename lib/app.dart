@@ -4,8 +4,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'config/app_config.dart';
 import 'core/theme/app_theme.dart';
+import 'providers/address_provider.dart';
 import 'providers/auth_provider.dart';
 import 'providers/cart_provider.dart';
+import 'providers/checkout_provider.dart';
+import 'providers/orders_provider.dart';
+import 'providers/reviews_provider.dart';
 import 'providers/settings_provider.dart';
 import 'providers/shell_controller.dart';
 import 'providers/wishlist_provider.dart';
@@ -24,12 +28,29 @@ class QuickApp extends StatelessWidget {
       providers: [
         ChangeNotifierProvider.value(value: settings),
         ChangeNotifierProvider.value(value: auth),
-        ChangeNotifierProvider(create: (_) => WishlistProvider(prefs)),
         ChangeNotifierProvider(create: (_) => ShellController()),
-        // Cart follows the login state: fetched on login, cleared on logout.
+        ChangeNotifierProvider(create: (_) => ReviewsProvider()),
+        // Everything below follows the login state: loaded on login,
+        // cleared on logout (website: data keyed by the JWT user).
         ChangeNotifierProxyProvider<AuthProvider, CartProvider>(
           create: (_) => CartProvider(),
           update: (_, auth, cart) => cart!..onAuthChanged(auth.isLoggedIn),
+        ),
+        ChangeNotifierProxyProvider<AuthProvider, WishlistProvider>(
+          create: (_) => WishlistProvider(prefs),
+          update: (_, auth, wishlist) => wishlist!..onAuthChanged(auth.storageId),
+        ),
+        ChangeNotifierProxyProvider<AuthProvider, AddressProvider>(
+          create: (_) => AddressProvider(prefs),
+          update: (_, auth, addresses) => addresses!..onAuthChanged(auth.storageId),
+        ),
+        ChangeNotifierProxyProvider<AuthProvider, OrdersProvider>(
+          create: (_) => OrdersProvider(),
+          update: (_, auth, orders) => orders!..onAuthChanged(auth.isLoggedIn),
+        ),
+        ChangeNotifierProxyProvider<AuthProvider, CheckoutProvider>(
+          create: (_) => CheckoutProvider(),
+          update: (_, auth, checkout) => checkout!..onAuthChanged(auth.isLoggedIn),
         ),
       ],
       child: Consumer<SettingsProvider>(

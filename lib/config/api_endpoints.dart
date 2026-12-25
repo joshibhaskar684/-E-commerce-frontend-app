@@ -7,6 +7,8 @@
 ///   /auth/**      → AUTH-SERVICE
 ///   /products/**  → PRODUCTS-SERVICE  (port 8081)
 ///   /cart/**      → CART-SERVICE      (port 8083)
+///   /order/**     → CART-SERVICE      (OrderService package)
+///   /payment/**   → CART-SERVICE      (PaymentService package, Razorpay)
 ///
 /// (routes defined in backend/ApiGateway/.../CorsGlobalConfig.java)
 class ApiEndpoints {
@@ -60,11 +62,30 @@ class ApiEndpoints {
   /// GET → int
   static const cartCount = '/cart/count';
 
-  // ── PaymentService (same paths as website redux-store/checkout/action.js)
-  /// POST (Bearer) → {payment_link_url, ...}
-  static String createPayment(String id) => '/api/payments/$id';
+  // ── Orders (CartService OrderController, all need the Bearer token) ────
+  // Website: src/redux-store/Order/action.js + checkout/action.js
+  /// POST CreateOrderRequestDTO → OrderResponseDTO (status PLACED, payment PENDING)
+  static const orders = '/order';
 
-  /// GET (Bearer) ?razorpay_payment_id&razorpay_payment_link_id
-  ///               &razorpay_payment_link_status&purchase_id
-  static const verifyPayment = '/api/payments';
+  /// GET → `List<OrderResponseDTO>` of the logged-in user, newest first
+  static const myOrders = '/order/user';
+
+  /// GET → OrderResponseDTO
+  static String orderById(String id) => '/order/$id';
+
+  /// POST ?remarks= (no body) → OrderResponseDTO with status CANCELLED
+  static String cancelOrder(String id) => '/order/$id/cancel';
+
+  // ── Payments (CartService PaymentController + Razorpay) ────────────────
+  /// POST {orderId, paymentMethod, currency:"INR"} → PaymentResponseDTO
+  /// (gatewayOrderId = Razorpay order id, razorpayKeyId = public key)
+  static const paymentInitiate = '/payment/initiate';
+
+  /// POST {orderId, razorpayOrderId, razorpayPaymentId, razorpaySignature,
+  /// paymentMethod} → PaymentResponseDTO. On success the backend marks the
+  /// payment SUCCESS, confirms the order and removes the items from the cart.
+  static const paymentVerify = '/payment/verify';
+
+  /// GET → {paymentStatus, …}; re-checks Razorpay while the payment is pending
+  static String paymentPoll(String orderId) => '/payment/poll/$orderId';
 }

@@ -10,7 +10,6 @@ import '../../widgets/product_card.dart';
 import '../../widgets/quick_logo.dart';
 import '../../widgets/section_header.dart';
 import '../../widgets/skeletons.dart';
-import '../account/wishlist_screen.dart';
 import '../ai/ai_chat_screen.dart';
 import '../routes.dart';
 import 'widgets/category_strip.dart';
@@ -85,7 +84,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     tooltip: 'Wishlist',
                     color: headerFg,
                     icon: const Icon(Icons.favorite_border_rounded),
-                    onPressed: () => AppRoutes.push(context, const WishlistScreen()),
+                    onPressed: () => AppRoutes.openWishlist(context),
                   ),
                   const SizedBox(width: 4),
                 ],

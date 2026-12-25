@@ -43,6 +43,14 @@ class AuthProvider extends ChangeNotifier {
   String? get name => _profile?.name;
   int? get userId => (_claims?['userId'] as num?)?.toInt();
 
+  /// Who the data saved on the phone (wishlist, addresses) belongs to.
+  /// Same key the website uses in localStorage: JWT `userId ?? sub`.
+  String? get storageId {
+    if (!isLoggedIn) return null;
+    final id = _claims?['userId'] ?? _claims?['sub'];
+    return id == null ? null : '$id';
+  }
+
   List<String> get roles =>
       (_claims?['roles'] as List?)?.map((e) => '$e'.replaceFirst('ROLE_', '')).toList() ?? const [];
 

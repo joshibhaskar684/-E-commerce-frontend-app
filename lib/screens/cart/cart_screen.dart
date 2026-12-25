@@ -1,48 +1,120 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/network/api_exception.dart';
+import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../models/cart.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/cart_provider.dart';
 import '../../providers/shell_controller.dart';
 import '../../widgets/net_image.dart';
+import '../../widgets/shop_widgets.dart';
 import '../../widgets/skeletons.dart';
 import '../../widgets/state_views.dart';
-import '../checkout/checkout_screen.dart';
 import '../routes.dart';
 import 'price_details_card.dart';
 
 /// Shopping cart (website: app/(public)/(account)/account/cart/page.jsx).
 /// GET /cart · PUT /cart/item · DELETE /cart/item/{id} · DELETE /cart/clear
-class CartScreen extends StatelessWidget {
+///
+/// Like the website, + and − change the number at once and save it after a
+/// short pause; "+" stops at the product's available stock.
+class CartScreen extends StatefulWidget {
   const CartScreen({super.key});
+
+  @override
+  State<CartScreen> createState() => _CartScreenState();
+}
+
+class _CartScreenState extends State<CartScreen> {
+  StreamSubscription<String>? _messages;
+  bool _checkingOut = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Failed delayed saves (e.g. "Cannot add more…") come back as messages.
+    _messages = context.read<CartProvider>().messages.listen((m) {
+      if (mounted) showAppSnack(context, m);
+    });
+  }
+
+  @override
+  void dispose() {
+    _messages?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _checkout() async {
+    final cart = context.read<CartProvider>();
+    if (!context.read<AuthProvider>().isLoggedIn) {
+      showAppSnack(context, 'Please log in first to proceed to checkout');
+      return;
+    }
+    if ((cart.cart?.items ?? const []).isEmpty) {
+      showAppSnack(context, 'Your cart is empty');
+      return;
+    }
+    setState(() => _checkingOut = true);
+    try {
+      await cart.flushPending();
+      if (mounted) await AppRoutes.openCheckout(context);
+    } finally {
+      if (mounted) setState(() => _checkingOut = false);
+    }
+  }
+
+  Future<void> _confirmClear() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear cart?'),
+        content: const Text('Are you sure you want to clear your cart?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Clear cart')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await context.read<CartProvider>().clear();
+    } on ApiException catch (e) {
+      if (mounted) showAppSnack(context, e.message);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final loggedIn = context.select<AuthProvider, bool>((a) => a.isLoggedIn);
+    final onCartTab = context.select<ShellController, bool>((s) => s.tab == ShellTab.cart);
     final cart = context.watch<CartProvider>();
     final items = cart.cart?.items ?? const <CartItem>[];
+    final hasItems = loggedIn && items.isNotEmpty;
+
+    // Stock is only looked up while the cart is on screen (website does the
+    // same when the cart page opens). Each product is asked once.
+    if (hasItems && onCartTab) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) context.read<CartProvider>().loadStock();
+      });
+    }
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(loggedIn && items.isNotEmpty ? 'My Cart (${cart.count})' : 'My Cart'),
-        actions: [
-          if (loggedIn && items.isNotEmpty)
-            IconButton(
-              tooltip: 'Clear cart',
-              icon: const Icon(Icons.delete_sweep_outlined),
-              onPressed: () => _confirmClear(context),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: Text(hasItems ? 'My Cart (${cart.unitCount})' : 'My Cart')),
       body: _body(context, loggedIn, cart, items),
-      bottomNavigationBar: loggedIn && items.isNotEmpty ? _CheckoutBar(cart: cart.cart!) : null,
+      bottomNavigationBar: hasItems
+          ? _CheckoutBar(total: cart.cart!.effectiveSummary.totalAmount ?? 0, busy: _checkingOut, onCheckout: _checkout)
+          : null,
     );
   }
 
   Widget _body(BuildContext context, bool loggedIn, CartProvider cart, List<CartItem> items) {
+    final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     if (!loggedIn) {
       return EmptyState(
         icon: Icons.lock_outline_rounded,
@@ -74,70 +146,102 @@ class CartScreen extends StatelessWidget {
                 title: 'Your cart is empty',
                 message: 'Looks like you haven\'t added anything yet. Explore products and find something you love.',
                 actionLabel: 'Start shopping',
-                onAction: () => context.read<ShellController>().goTo(ShellTab.home),
+                onAction: () => AppRoutes.openAllProducts(context),
               ),
             ),
           ),
         ),
       );
     }
+
+    final units = cart.unitCount;
+    final clearing = cart.isBusy('*');
     return RefreshIndicator(
       onRefresh: cart.fetch,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        padding: const EdgeInsets.only(bottom: 24),
         children: [
-          if (cart.error != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(cart.error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          const PromoStrip(icon: Icons.local_shipping_outlined, text: 'Free delivery on every order · Easy 7-day returns'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('$units ${units == 1 ? 'item' : 'items'} ready for checkout',
+                    style: t.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(minimumSize: const Size(0, 38)),
+                      onPressed: () => AppRoutes.openAllProducts(context),
+                      child: const Text('Continue shopping'),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(foregroundColor: scheme.error, minimumSize: const Size(0, 38)),
+                      onPressed: clearing ? null : _confirmClear,
+                      icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                      label: Text(clearing ? 'Clearing...' : 'Clear cart'),
+                    ),
+                  ],
+                ),
+                if (cart.error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(cart.error!, style: TextStyle(color: scheme.error)),
+                  ),
+                const SizedBox(height: 12),
+                for (final item in items)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _CartItemCard(
+                      item: item,
+                      maxStock: cart.stockOf(item.productId),
+                      syncing: cart.isSyncing(item.productId),
+                      busy: cart.isBusy(item.productId) || clearing,
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                PriceDetailsCard.fromCart(cart.cart!.effectiveSummary, itemCount: units),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.lock_outline_rounded, size: 15, color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 6),
+                    Text('Secure checkout', style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant)),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const TrustBadges(),
+              ],
             ),
-          for (final item in items)
-            Padding(padding: const EdgeInsets.only(bottom: 12), child: _CartItemCard(item: item)),
-          const SizedBox(height: 4),
-          PriceDetailsCard(summary: cart.cart!.effectiveSummary, itemCount: cart.count),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.verified_user_outlined, size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
-              const SizedBox(width: 6),
-              Text('Safe and secure payments',
-                  style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-            ],
           ),
         ],
       ),
     );
   }
-
-  Future<void> _confirmClear(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Clear cart?'),
-        content: const Text('All items will be removed from your cart.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Clear')),
-        ],
-      ),
-    );
-    if (ok != true || !context.mounted) return;
-    try {
-      await context.read<CartProvider>().clear();
-    } on ApiException catch (e) {
-      if (context.mounted) showAppSnack(context, e.message);
-    }
-  }
 }
 
 class _CartItemCard extends StatelessWidget {
-  const _CartItemCard({required this.item});
-  final CartItem item;
+  const _CartItemCard({required this.item, required this.maxStock, required this.syncing, required this.busy});
 
-  Future<void> _run(BuildContext context, Future<void> Function() action) async {
+  final CartItem item;
+  final int? maxStock;
+  final bool syncing;
+  final bool busy;
+
+  bool get _atMax => maxStock != null && item.quantity >= maxStock!;
+
+  void _change(BuildContext context, int delta) {
+    final warning = context.read<CartProvider>().changeQuantity(item.productId, delta);
+    if (warning != null) showAppSnack(context, warning);
+  }
+
+  Future<void> _remove(BuildContext context) async {
     try {
-      await action();
+      await context.read<CartProvider>().remove(item.productId);
     } on ApiException catch (e) {
       if (context.mounted) showAppSnack(context, e.message);
     }
@@ -147,76 +251,111 @@ class _CartItemCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final cart = context.read<CartProvider>();
-    final busy = context.select<CartProvider, bool>((c) => c.isBusy(item.productId) || c.isBusy('*'));
+    final name = (item.productName ?? '').trim().isEmpty ? 'Product' : item.productName!;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => AppRoutes.openProduct(context, item.productId),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  width: 88,
-                  height: 88,
-                  color: Colors.white,
-                  padding: const EdgeInsets.all(6),
-                  child: NetImage(item.productImage, fit: BoxFit.contain),
+    return Opacity(
+      opacity: busy ? 0.6 : 1,
+      child: Card(
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => AppRoutes.openProduct(context, item.productId),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    width: 88,
+                    height: 88,
+                    color: Colors.white,
+                    padding: const EdgeInsets.all(6),
+                    child: NetImage(item.productImage, fit: BoxFit.contain),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            item.productName ?? 'Product',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: t.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 4),
+                                Text.rich(TextSpan(children: [
+                                  TextSpan(
+                                    text: formatPrice(item.unitPrice, forceDecimals: item.unitPrice % 1 != 0),
+                                    style: const TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                  TextSpan(
+                                    text: ' each',
+                                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                                  ),
+                                ])),
+                                if (maxStock != null) ...[
+                                  const SizedBox(height: 4),
+                                  if (_atMax)
+                                    TonePill(label: 'Only $maxStock in stock', tone: Tone.yellow, small: true)
+                                  else
+                                    Text('In stock',
+                                        style: TextStyle(fontSize: 12, color: Tone.green.foreground(context))),
+                                ],
+                              ],
+                            ),
                           ),
-                        ),
-                        SizedBox(
-                          width: 32,
-                          height: 32,
-                          child: IconButton(
-                            padding: EdgeInsets.zero,
-                            tooltip: 'Remove',
-                            onPressed: busy ? null : () => _run(context, () => cart.remove(item.productId)),
-                            icon: Icon(Icons.delete_outline_rounded, color: scheme.error, size: 20),
+                          SizedBox(
+                            width: 32,
+                            height: 32,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              tooltip: 'Remove item',
+                              onPressed: busy ? null : () => _remove(context),
+                              icon: Icon(Icons.delete_outline_rounded, color: scheme.error, size: 20),
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text('${formatPrice(item.unitPrice, forceDecimals: item.unitPrice % 1 != 0)} each',
-                        style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        _Stepper(
-                          quantity: item.quantity,
-                          busy: busy,
-                          onMinus: () => _run(context, () => cart.updateQuantity(item.productId, item.quantity - 1)),
-                          onPlus: () => _run(context, () => cart.updateQuantity(item.productId, item.quantity + 1)),
-                        ),
-                        const Spacer(),
-                        Text(formatPrice(item.lineTotal), style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                      ],
-                    ),
-                  ],
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          _Stepper(
+                            quantity: item.quantity,
+                            enabled: !busy,
+                            canIncrease: !_atMax,
+                            onMinus: () => _change(context, -1),
+                            onPlus: () => _change(context, 1),
+                          ),
+                          if (syncing) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: const BoxDecoration(color: AppColors.brandYellow, shape: BoxShape.circle),
+                            ),
+                            const SizedBox(width: 4),
+                            Text('Saving...', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                          ],
+                          const Spacer(),
+                          Text(formatPrice(item.lineTotal),
+                              style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -225,10 +364,17 @@ class _CartItemCard extends StatelessWidget {
 }
 
 class _Stepper extends StatelessWidget {
-  const _Stepper({required this.quantity, required this.busy, required this.onMinus, required this.onPlus});
+  const _Stepper({
+    required this.quantity,
+    required this.enabled,
+    required this.canIncrease,
+    required this.onMinus,
+    required this.onPlus,
+  });
 
   final int quantity;
-  final bool busy;
+  final bool enabled;
+  final bool canIncrease;
   final VoidCallback onMinus;
   final VoidCallback onPlus;
 
@@ -238,42 +384,53 @@ class _Stepper extends StatelessWidget {
     return Container(
       height: 36,
       decoration: BoxDecoration(
-        border: Border.all(color: scheme.outline),
+        color: scheme.surfaceContainerLow,
+        border: Border.all(color: scheme.outlineVariant),
         borderRadius: BorderRadius.circular(100),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _btn(quantity > 1 ? Icons.remove_rounded : Icons.delete_outline_rounded, busy ? null : onMinus),
-          SizedBox(
-            width: 32,
-            child: Center(
-              child: busy
-                  ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                  : Text('$quantity', style: const TextStyle(fontWeight: FontWeight.w700)),
-            ),
+          _btn(
+            context,
+            quantity > 1 ? Icons.remove_rounded : Icons.delete_outline_rounded,
+            quantity > 1 ? 'Decrease quantity' : 'Remove item',
+            enabled ? onMinus : null,
           ),
-          _btn(Icons.add_rounded, busy ? null : onPlus),
+          SizedBox(
+            width: 30,
+            child: Center(child: Text('$quantity', style: const TextStyle(fontWeight: FontWeight.w700))),
+          ),
+          _btn(context, Icons.add_rounded, 'Increase quantity', enabled && canIncrease ? onPlus : null),
         ],
       ),
     );
   }
 
-  Widget _btn(IconData icon, VoidCallback? onTap) => InkResponse(
-        onTap: onTap,
-        radius: 20,
-        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Icon(icon, size: 18)),
+  Widget _btn(BuildContext context, IconData icon, String tooltip, VoidCallback? onTap) => Tooltip(
+        message: tooltip,
+        child: InkResponse(
+          onTap: onTap,
+          radius: 20,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            child: Icon(icon,
+                size: 18, color: onTap == null ? Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.35) : null),
+          ),
+        ),
       );
 }
 
 class _CheckoutBar extends StatelessWidget {
-  const _CheckoutBar({required this.cart});
-  final Cart cart;
+  const _CheckoutBar({required this.total, required this.busy, required this.onCheckout});
+
+  final double total;
+  final bool busy;
+  final VoidCallback onCheckout;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final total = cart.effectiveSummary.totalAmount;
     return Container(
       decoration: BoxDecoration(
         color: scheme.surface,
@@ -295,9 +452,12 @@ class _CheckoutBar extends StatelessWidget {
               ),
             ),
             FilledButton.icon(
-              onPressed: () => AppRoutes.push(context, const CheckoutScreen()),
-              icon: const Icon(Icons.lock_outline_rounded, size: 18),
-              label: const Text('Checkout'),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.brandYellow, foregroundColor: Colors.black),
+              onPressed: busy ? null : onCheckout,
+              icon: busy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.arrow_forward_rounded, size: 18),
+              label: Text(busy ? 'Processing...' : 'Proceed to checkout'),
             ),
           ],
         ),

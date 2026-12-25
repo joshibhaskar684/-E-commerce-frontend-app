@@ -23,6 +23,16 @@ class CartItem {
   double get unitPrice => price ?? priceAtAddTime ?? 0;
   double get lineTotal => unitPrice * quantity;
 
+  CartItem withQuantity(int quantity) => CartItem(
+        id: id,
+        productId: productId,
+        quantity: quantity,
+        productName: productName,
+        productImage: productImage,
+        price: price,
+        priceAtAddTime: priceAtAddTime,
+      );
+
   factory CartItem.fromJson(Map<String, dynamic> j) => CartItem(
         id: j['id']?.toString(),
         productId: '${j['productId'] ?? ''}',
@@ -82,7 +92,32 @@ class Cart {
   /// Total number of units (backend GET /cart/count does the same sum).
   int get itemCount => items.fold(0, (sum, i) => sum + i.quantity);
 
+  /// Number of different products — what the website navbar shows.
+  int get distinctCount => items.where((i) => i.quantity > 0).length;
+
   bool contains(String productId) => items.any((i) => i.productId == productId);
+
+  CartItem? itemOf(String productId) {
+    for (final i in items) {
+      if (i.productId == productId) return i;
+    }
+    return null;
+  }
+
+  /// Copy with one item's quantity changed (or removed when [quantity] < 1),
+  /// used for instant feedback before the server answers. The summary is
+  /// dropped so [effectiveSummary] recalculates it from the new items.
+  Cart withQuantity(String productId, int quantity) => Cart(
+        id: id,
+        userId: userId,
+        items: [
+          for (final i in items)
+            if (i.productId != productId)
+              i
+            else if (quantity > 0)
+              i.withQuantity(quantity),
+        ],
+      );
 
   CartSummary get effectiveSummary {
     if (!summary.isEmpty) return summary;

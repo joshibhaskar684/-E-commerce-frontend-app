@@ -4,15 +4,18 @@ import 'package:provider/provider.dart';
 import '../../core/network/api_exception.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
+import '../../models/payment.dart';
 import '../../models/product.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/cart_provider.dart';
-import '../../providers/shell_controller.dart';
 import '../../providers/wishlist_provider.dart';
 import '../../services/product_service.dart';
 import '../../widgets/net_image.dart';
 import '../../widgets/price_row.dart';
+import '../../widgets/shop_widgets.dart';
 import '../../widgets/skeletons.dart';
 import '../../widgets/state_views.dart';
+import '../account/wishlist_screen.dart';
 import '../ai/ai_chat_screen.dart';
 import '../routes.dart';
 
@@ -33,6 +36,8 @@ class ProductDetailScreen extends StatefulWidget {
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   late Future<ProductDetail> _future;
   bool _adding = false;
+  bool _buying = false;
+  bool _updating = false;
 
   @override
   void initState() {
@@ -40,38 +45,96 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
     _load();
   }
 
-  void _load() => _future = ProductService().getProductDetails(widget.productId);
-
-  void _goToCart() {
-    final shell = context.read<ShellController>();
-    context.read<CartProvider>().fetch();
-    Navigator.of(context).popUntil((r) => r.isFirst);
-    shell.goTo(ShellTab.cart);
+  void _load() {
+    _future = ProductService().getProductDetails(widget.productId).then((p) {
+      // Lets the cart page stop "+" at the available stock.
+      if (mounted && p.id.isNotEmpty) context.read<CartProvider>().rememberStock(p.id, p.quantity);
+      return p;
+    });
   }
 
-  /// Website AddToCart / BuyNow buttons → POST /cart/item/add
-  Future<void> _addToCart(ProductDetail product, {bool buyNow = false}) async {
-    final loggedIn = await AppRoutes.ensureLoggedIn(context, reason: 'Log in to add items to your cart.');
-    if (!loggedIn || !mounted) return;
-    final cart = context.read<CartProvider>();
-    if (cart.contains(product.id)) {
-      _goToCart();
+  /// Website "Add to cart" → POST /cart/item/add, then the "Added to your
+  /// cart" pop-up.
+  Future<void> _addToCart(ProductDetail product) async {
+    if (!product.inStock) {
+      showAppSnack(context, 'This product is currently out of stock.');
       return;
     }
-    setState(() => _adding = true);
-    try {
-      await cart.add(product);
-      if (!mounted) return;
-      if (buyNow) {
-        _goToCart();
-      } else {
-        showAppSnack(context, 'Added to cart', actionLabel: 'VIEW CART', onAction: _goToCart);
+    final loggedIn = await AppRoutes.ensureLoggedIn(context, reason: 'Please login first to add items to your cart');
+    if (!loggedIn || !mounted) return;
+    final cart = context.read<CartProvider>();
+    if (!cart.contains(product.id)) {
+      setState(() => _adding = true);
+      try {
+        await cart.add(product);
+      } on ApiException catch (e) {
+        if (mounted) showAppSnack(context, e.message);
+        return;
+      } finally {
+        if (mounted) setState(() => _adding = false);
       }
+    }
+    if (mounted) _showAddedSheet(product);
+  }
+
+  /// Website "Buy now": adds one to the cart and opens the cart.
+  Future<void> _buyNow(ProductDetail product) async {
+    if (!product.inStock) {
+      showAppSnack(context, 'This product is currently out of stock.');
+      return;
+    }
+    final loggedIn = await AppRoutes.ensureLoggedIn(context, reason: 'Please login first to proceed with purchase');
+    if (!loggedIn || !mounted) return;
+    final cart = context.read<CartProvider>();
+    if (!cart.contains(product.id)) {
+      setState(() => _buying = true);
+      try {
+        await cart.add(product);
+      } on ApiException catch (e) {
+        if (mounted) showAppSnack(context, e.message);
+        return;
+      } finally {
+        if (mounted) setState(() => _buying = false);
+      }
+    }
+    if (mounted) AppRoutes.goToCart(context);
+  }
+
+  /// In-cart stepper: PUT /cart/item right away (quantity 0 removes it).
+  Future<void> _changeQuantity(ProductDetail product, int delta) async {
+    if (!context.read<AuthProvider>().isLoggedIn) {
+      showAppSnack(context, 'Please login first to update cart');
+      return;
+    }
+    final cart = context.read<CartProvider>();
+    final current = cart.quantityOf(product.id);
+    final max = product.quantity;
+    if (delta > 0 && max != null && current >= max) {
+      showAppSnack(context, 'Cannot add more. Only $max items available in stock.');
+      return;
+    }
+    setState(() => _updating = true);
+    try {
+      await cart.updateQuantity(product.id, current + delta);
     } on ApiException catch (e) {
       if (mounted) showAppSnack(context, e.message);
     } finally {
-      if (mounted) setState(() => _adding = false);
+      if (mounted) setState(() => _updating = false);
     }
+  }
+
+  void _showAddedSheet(ProductDetail product) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => _AddedToCartSheet(
+        product: product,
+        onViewCart: () {
+          Navigator.pop(sheetContext);
+          AppRoutes.goToCart(context);
+        },
+      ),
+    );
   }
 
   @override
@@ -96,12 +159,17 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                 : ErrorView(error: error ?? 'Unknown error', onRetry: () => setState(_load)),
           );
         }
+        final product = snap.data!;
         return _DetailView(
-          product: snap.data!,
+          product: product,
           adding: _adding,
-          onAddToCart: () => _addToCart(snap.data!),
-          onBuyNow: () => _addToCart(snap.data!, buyNow: true),
-          onOpenCart: _goToCart,
+          buying: _buying,
+          updating: _updating,
+          onAddToCart: () => _addToCart(product),
+          onBuyNow: () => _buyNow(product),
+          onDecrease: () => _changeQuantity(product, -1),
+          onIncrease: () => _changeQuantity(product, 1),
+          onShowCartDetails: () => _showAddedSheet(product),
         );
       },
     );
@@ -112,23 +180,32 @@ class _DetailView extends StatelessWidget {
   const _DetailView({
     required this.product,
     required this.adding,
+    required this.buying,
+    required this.updating,
     required this.onAddToCart,
     required this.onBuyNow,
-    required this.onOpenCart,
+    required this.onDecrease,
+    required this.onIncrease,
+    required this.onShowCartDetails,
   });
 
   final ProductDetail product;
   final bool adding;
+  final bool buying;
+  final bool updating;
   final VoidCallback onAddToCart;
   final VoidCallback onBuyNow;
-  final VoidCallback onOpenCart;
+  final VoidCallback onDecrease;
+  final VoidCallback onIncrease;
+  final VoidCallback onShowCartDetails;
 
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final wished = context.select<WishlistProvider, bool>((w) => w.contains(product.id));
     final cartCount = context.select<CartProvider, int>((c) => c.count);
-    final inCart = context.select<CartProvider, bool>((c) => c.contains(product.id));
+    final units = context.select<CartProvider, int>((c) => c.unitCount);
+    final cartQty = context.select<CartProvider, int>((c) => c.quantityOf(product.id));
 
     return Scaffold(
       body: CustomScrollView(
@@ -142,17 +219,14 @@ class _DetailView extends StatelessWidget {
               _CircleAction(
                 icon: wished ? Icons.favorite_rounded : Icons.favorite_border_rounded,
                 color: wished ? const Color(0xFFE11D48) : null,
-                tooltip: 'Wishlist',
-                onTap: () {
-                  final added = context.read<WishlistProvider>().toggle(product.toSummary());
-                  showAppSnack(context, added ? 'Added to wishlist' : 'Removed from wishlist');
-                },
+                tooltip: wished ? 'Remove from wishlist' : 'Save to wishlist',
+                onTap: () => toggleWishlist(context, product.toSummary()),
               ),
               _CircleAction(
                 icon: Icons.shopping_bag_outlined,
                 tooltip: 'Cart',
                 badge: cartCount,
-                onTap: onOpenCart,
+                onTap: () => AppRoutes.goToCart(context),
               ),
               const SizedBox(width: 8),
             ],
@@ -163,10 +237,21 @@ class _DetailView extends StatelessWidget {
           ),
           SliverList.list(
             children: [
+              const PromoStrip(
+                icon: Icons.local_shipping_outlined,
+                text: 'Free delivery on every order · Easy 7-day returns',
+              ),
               _HeaderCard(product: product),
-              _OffersCard(),
+              if (cartQty > 0)
+                _InCartNotice(
+                  quantity: cartQty,
+                  totalUnits: units,
+                  onDetails: onShowCartDetails,
+                  onViewCart: () => AppRoutes.goToCart(context),
+                ),
               _ServicesCard(product: product),
-              if ((product.description ?? '').trim().isNotEmpty) _DescriptionCard(text: product.description!),
+              const _CouponsCard(),
+              _DescriptionCard(text: product.description ?? ''),
               if (product.specifications.isNotEmpty) _SpecsCard(specs: product.specifications),
               _RatingsCard(product: product),
               const SizedBox(height: 24),
@@ -176,10 +261,180 @@ class _DetailView extends StatelessWidget {
       ),
       bottomNavigationBar: _BuyBar(
         inStock: product.inStock,
-        inCart: inCart,
-        busy: adding,
+        cartQuantity: cartQty,
+        maxStock: product.quantity,
+        adding: adding,
+        buying: buying,
+        updating: updating,
         onAddToCart: onAddToCart,
         onBuyNow: onBuyNow,
+        onDecrease: onDecrease,
+        onIncrease: onIncrease,
+      ),
+    );
+  }
+}
+
+/// "Added to your cart" pop-up (website cart modal on the product page).
+class _AddedToCartSheet extends StatelessWidget {
+  const _AddedToCartSheet({required this.product, required this.onViewCart});
+
+  final ProductDetail product;
+  final VoidCallback onViewCart;
+
+  @override
+  Widget build(BuildContext context) {
+    final cart = context.watch<CartProvider>();
+    final qty = cart.quantityOf(product.id);
+    final image = cart.cart?.itemOf(product.id)?.productImage ?? product.primaryImage;
+    final scheme = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: const BoxDecoration(color: AppColors.brandYellow, shape: BoxShape.circle),
+                  child: const Icon(Icons.check_rounded, size: 18, color: Colors.black),
+                ),
+                const SizedBox(width: 10),
+                Text('Added to your cart', style: t.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                border: Border.all(color: scheme.outlineVariant),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      width: 64,
+                      height: 64,
+                      color: Colors.white,
+                      padding: const EdgeInsets.all(6),
+                      child: NetImage(image, fit: BoxFit.contain),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(product.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 2),
+                        Text('${formatPrice(product.price)} each · Qty $qty',
+                            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                border: Border.all(color: scheme.outlineVariant),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                children: [
+                  InfoRow(label: 'Items in cart', value: '${cart.unitCount}'),
+                  const Divider(height: 12),
+                  InfoRow(
+                    label: 'This item subtotal',
+                    value: formatPrice((product.price ?? 0) * qty),
+                    bold: true,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Continue shopping'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: AppColors.brandYellow, foregroundColor: Colors.black),
+                    onPressed: onViewCart,
+                    icon: const Icon(Icons.shopping_bag_outlined, size: 18),
+                    label: const Text('View cart'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Green "2 in your cart · 5 items total" bar.
+class _InCartNotice extends StatelessWidget {
+  const _InCartNotice({
+    required this.quantity,
+    required this.totalUnits,
+    required this.onDetails,
+    required this.onViewCart,
+  });
+
+  final int quantity;
+  final int totalUnits;
+  final VoidCallback onDetails;
+  final VoidCallback onViewCart;
+
+  @override
+  Widget build(BuildContext context) {
+    final green = Tone.green.foreground(context);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: Tone.green.background(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: green.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.check_circle_outline_rounded, size: 18, color: green),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '$quantity in your cart · $totalUnits ${totalUnits == 1 ? 'item' : 'items'} total',
+              style: TextStyle(color: green, fontWeight: FontWeight.w600, fontSize: 13),
+            ),
+          ),
+          TextButton(onPressed: onDetails, child: const Text('Details')),
+          TextButton.icon(
+            onPressed: onViewCart,
+            icon: const Icon(Icons.shopping_bag_outlined, size: 16),
+            label: const Text('View cart'),
+          ),
+        ],
       ),
     );
   }
@@ -376,9 +631,11 @@ class _HeaderCard extends StatelessWidget {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              RatingBadge(rating: product.averageRating ?? 0),
-              Text('${product.totalReviews ?? 0} Ratings & Reviews',
-                  style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+              if ((product.averageRating ?? 0) > 0) RatingBadge(rating: product.averageRating!),
+              Text(
+                (product.totalReviews ?? 0) > 0 ? '${product.totalReviews} ratings & reviews' : 'No ratings yet',
+                style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
@@ -395,53 +652,62 @@ class _HeaderCard extends StatelessWidget {
           const SizedBox(height: 8),
           if (!product.inStock)
             Text('Currently out of stock',
-                style: t.bodyMedium?.copyWith(color: AppColors.danger, fontWeight: FontWeight.w600))
+                style: t.bodyMedium?.copyWith(color: Tone.red.foreground(context), fontWeight: FontWeight.w600))
           else if (qty <= 5)
-            Text('Hurry, only $qty left!',
-                style: t.bodyMedium?.copyWith(color: const Color(0xFFEA580C), fontWeight: FontWeight.w600))
+            Text('Only $qty left in stock',
+                style: t.bodyMedium?.copyWith(color: Tone.yellow.foreground(context), fontWeight: FontWeight.w600))
           else
-            Text('In stock', style: t.bodyMedium?.copyWith(color: AppColors.success, fontWeight: FontWeight.w600)),
+            Text('In stock',
+                style: t.bodyMedium?.copyWith(color: Tone.green.foreground(context), fontWeight: FontWeight.w600)),
         ],
       ),
     );
   }
 }
 
-class _OffersCard extends StatelessWidget {
-  // Same offers text as the website product page.
-  static const _offers = [
-    ('Bank Offer', '5% Cashback on Axis Bank Card'),
-    ('Special Price', 'Get extra 10% off (price inclusive of cashback/coupon)'),
-  ];
+/// "Coupons for this order" — the codes accepted at checkout.
+class _CouponsCard extends StatelessWidget {
+  const _CouponsCard();
 
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     return _Section(
-      title: 'Available offers',
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final (title, text) in _offers)
+          const Row(
+            children: [
+              Icon(Icons.local_offer_outlined, size: 18),
+              SizedBox(width: 8),
+              Text('Coupons for this order', style: TextStyle(fontWeight: FontWeight.w700)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (final (code, text) in Coupons.featured)
             Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.only(bottom: 8),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.only(top: 2),
-                    child: Icon(Icons.local_offer_rounded, size: 18, color: AppColors.success),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text.rich(
-                      TextSpan(children: [
-                        TextSpan(text: '$title: ', style: const TextStyle(fontWeight: FontWeight.w700)),
-                        TextSpan(text: text),
-                        const TextSpan(text: '  T&C', style: TextStyle(color: AppColors.info)),
-                      ]),
-                      style: t.bodyMedium,
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Tone.yellow.background(context),
+                      borderRadius: BorderRadius.circular(100),
+                    ),
+                    child: Text(
+                      code,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Tone.yellow.foreground(context),
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(text, style: TextStyle(color: scheme.onSurfaceVariant))),
                 ],
               ),
             ),
@@ -458,50 +724,103 @@ class _ServicesCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final rows = <(IconData, String, String?)>[
-      (
-        Icons.local_shipping_outlined,
-        'Delivery in ${product.deliveryDays ?? 3} days',
-        product.freeShipping == true ? 'FREE delivery on this item' : null,
-      ),
-      (Icons.autorenew_rounded, '${product.returnDay ?? 7} days return policy', null),
-      (Icons.verified_user_outlined, 'Secure payments', 'Pay online via Razorpay'),
-      if (product.sellerId != null) (Icons.storefront_outlined, 'Sold by seller #${product.sellerId}', null),
+    final days = (product.deliveryDays ?? 0) > 0 ? product.deliveryDays! : 3;
+    final returnDays = (product.returnDay ?? 0) > 0 ? product.returnDay! : 7;
+    final services = <(IconData, String, String)>[
+      (Icons.local_shipping_outlined, product.freeShipping == false ? 'Delivery' : 'Free delivery', 'In $days days'),
+      (Icons.autorenew_rounded, '$returnDays-day returns', 'Easy return policy'),
+      (Icons.payments_outlined, 'Cash on Delivery', 'Or pay online with Razorpay'),
+      (Icons.headset_mic_outlined, '24×7 support', "We're here to help"),
     ];
+    final hasColor = product.color != null && product.color!.trim().isNotEmpty;
+
+    Widget service((IconData, String, String) s) => Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(10)),
+              child: Icon(s.$1, size: 18, color: scheme.onSecondaryContainer),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(s.$2, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                  Text(s.$3, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                ],
+              ),
+            ),
+          ],
+        );
 
     return _Section(
       title: 'Delivery & services',
       child: Column(
         children: [
-          for (final (icon, title, subtitle) in rows)
+          for (var i = 0; i < services.length; i += 2)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(10)),
-                    child: Icon(icon, size: 20, color: scheme.onSecondaryContainer),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                        if (subtitle != null)
-                          Text(subtitle,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall
-                                  ?.copyWith(color: product.freeShipping == true ? AppColors.success : null)),
-                      ],
-                    ),
-                  ),
+                  Expanded(child: service(services[i])),
+                  const SizedBox(width: 10),
+                  Expanded(child: service(services[i + 1])),
                 ],
               ),
             ),
+          if (hasColor || product.sellerId != null) ...[
+            const Divider(height: 16),
+            if (hasColor)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    SizedBox(width: 72, child: Text('Color', style: TextStyle(color: scheme.onSurfaceVariant))),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: scheme.outlineVariant),
+                        borderRadius: BorderRadius.circular(100),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 14,
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: _parseColor(product.color!) ?? scheme.outline,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: scheme.outlineVariant),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(capitalize(product.color!),
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (product.sellerId != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    SizedBox(width: 72, child: Text('Seller', style: TextStyle(color: scheme.onSurfaceVariant))),
+                    const Icon(Icons.storefront_outlined, size: 16),
+                    const SizedBox(width: 6),
+                    Text('Seller #${product.sellerId}', style: const TextStyle(fontWeight: FontWeight.w500)),
+                  ],
+                ),
+              ),
+          ],
+          const Divider(height: 20),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: Container(
@@ -515,41 +834,12 @@ class _ServicesCard extends StatelessWidget {
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => AppRoutes.push(
               context,
-              AiChatScreen(initialPrompt: 'Tell me about "${product.name}"${product.brand != null ? ' by ${product.brand}' : ''}. Is it worth buying?'),
+              AiChatScreen(
+                initialPrompt:
+                    'Tell me about "${product.name}"${product.brand != null ? ' by ${product.brand}' : ''}. Is it worth buying?',
+              ),
             ),
           ),
-          if (product.color != null && product.color!.trim().isNotEmpty) ...[
-            const Divider(height: 20),
-            Row(
-              children: [
-                Text('Color', style: TextStyle(color: scheme.onSurfaceVariant)),
-                const SizedBox(width: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: scheme.primary, width: 1.5),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 14,
-                        height: 14,
-                        decoration: BoxDecoration(
-                          color: _parseColor(product.color!) ?? scheme.outline,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: scheme.outlineVariant),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(capitalize(product.color!), style: const TextStyle(fontWeight: FontWeight.w600)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ],
         ],
       ),
     );
@@ -598,7 +888,8 @@ class _DescriptionCardState extends State<_DescriptionCard> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final long = widget.text.length > 260;
+    final text = widget.text.trim().isEmpty ? 'No description provided.' : widget.text;
+    final long = text.length > 260;
     return _Section(
       title: 'Product description',
       child: Column(
@@ -608,7 +899,7 @@ class _DescriptionCardState extends State<_DescriptionCard> {
             duration: const Duration(milliseconds: 200),
             alignment: Alignment.topCenter,
             child: Text(
-              widget.text,
+              text,
               maxLines: _expanded || !long ? null : 5,
               overflow: _expanded || !long ? null : TextOverflow.ellipsis,
               style: t.bodyMedium?.copyWith(height: 1.5),
@@ -687,27 +978,53 @@ class _RatingsCard extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final rating = product.averageRating ?? 0;
+    final total = product.totalReviews ?? 0;
     return _Section(
       title: 'Ratings & reviews',
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(rating.toStringAsFixed(1), style: t.displaySmall?.copyWith(fontWeight: FontWeight.w700)),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
             children: [
-              Row(
-                children: List.generate(5, (i) {
-                  final filled = rating >= i + 1;
-                  final half = !filled && rating > i;
-                  return Icon(
-                    filled ? Icons.star_rounded : (half ? Icons.star_half_rounded : Icons.star_outline_rounded),
-                    color: AppColors.brandYellow,
-                    size: 22,
-                  );
-                }),
+              Text(rating.toStringAsFixed(1), style: t.displaySmall?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    StarRating(rating: rating.roundToDouble(), size: 20),
+                    const SizedBox(height: 2),
+                    Text(
+                      total > 0 ? 'Based on $total ratings' : 'Be the first to rate this product',
+                      style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
               ),
-              Text('${product.totalReviews ?? 0} ratings', style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => AppRoutes.openReviews(context, productId: product.id, productName: product.name),
+                  child: const Text('All reviews'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: AppColors.brandYellow, foregroundColor: Colors.black),
+                  onPressed: () => AppRoutes.openReviews(
+                    context,
+                    productId: product.id,
+                    productName: product.name,
+                    write: true,
+                  ),
+                  child: const Text('Rate product'),
+                ),
+              ),
             ],
           ),
         ],
@@ -721,21 +1038,37 @@ class _RatingsCard extends StatelessWidget {
 class _BuyBar extends StatelessWidget {
   const _BuyBar({
     required this.inStock,
-    required this.inCart,
-    required this.busy,
+    required this.cartQuantity,
+    required this.maxStock,
+    required this.adding,
+    required this.buying,
+    required this.updating,
     required this.onAddToCart,
     required this.onBuyNow,
+    required this.onDecrease,
+    required this.onIncrease,
   });
 
   final bool inStock;
-  final bool inCart;
-  final bool busy;
+  final int cartQuantity;
+  final int? maxStock;
+  final bool adding;
+  final bool buying;
+  final bool updating;
   final VoidCallback onAddToCart;
   final VoidCallback onBuyNow;
+  final VoidCallback onDecrease;
+  final VoidCallback onIncrease;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final inCart = cartQuantity > 0;
+    final busy = adding || buying || updating;
+    final atMax = maxStock != null && cartQuantity >= maxStock!;
+
+    Widget spinner() => const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2));
+
     return Container(
       decoration: BoxDecoration(
         color: scheme.surface,
@@ -743,33 +1076,100 @@ class _BuyBar extends StatelessWidget {
       ),
       child: SafeArea(
         minimum: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-        child: !inStock
-            ? const FilledButton(onPressed: null, child: Text('Out of stock'))
+        child: !inStock && !inCart
+            ? const FilledButton(onPressed: null, child: Text('Currently out of stock'))
             : Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: busy ? null : onAddToCart,
-                      icon: busy
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                          : Icon(inCart ? Icons.shopping_bag_rounded : Icons.add_shopping_cart_rounded),
-                      label: Text(inCart ? 'Go to cart' : 'Add to cart'),
-                    ),
+                    child: inCart
+                        ? _InCartStepper(
+                            quantity: cartQuantity,
+                            updating: updating,
+                            canIncrease: !atMax && !busy,
+                            canDecrease: !busy,
+                            onDecrease: onDecrease,
+                            onIncrease: onIncrease,
+                          )
+                        : OutlinedButton.icon(
+                            onPressed: busy ? null : onAddToCart,
+                            icon: adding ? spinner() : const Icon(Icons.add_shopping_cart_rounded),
+                            label: Text(adding ? 'Adding...' : 'Add to cart'),
+                          ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: AppColors.brandYellow,
-                        foregroundColor: AppColors.navy,
+                        foregroundColor: Colors.black,
                       ),
-                      onPressed: busy ? null : onBuyNow,
-                      icon: const Icon(Icons.bolt_rounded),
-                      label: const Text('Buy now'),
+                      onPressed: busy || !inStock ? null : onBuyNow,
+                      icon: buying ? spinner() : const Icon(Icons.bolt_rounded),
+                      label: Text(buying ? 'Buying...' : 'Buy now'),
                     ),
                   ),
                 ],
               ),
+      ),
+    );
+  }
+}
+
+/// "− IN CART 2 +" pill shown once the product is in the cart.
+class _InCartStepper extends StatelessWidget {
+  const _InCartStepper({
+    required this.quantity,
+    required this.updating,
+    required this.canIncrease,
+    required this.canDecrease,
+    required this.onDecrease,
+    required this.onIncrease,
+  });
+
+  final int quantity;
+  final bool updating;
+  final bool canIncrease;
+  final bool canDecrease;
+  final VoidCallback onDecrease;
+  final VoidCallback onIncrease;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      height: 52,
+      decoration: BoxDecoration(
+        border: Border.all(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(100),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: quantity <= 1 ? 'Remove from cart' : 'Decrease quantity',
+            onPressed: canDecrease ? onDecrease : null,
+            icon: Icon(quantity <= 1 ? Icons.delete_outline_rounded : Icons.remove_rounded, size: 20),
+          ),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text('IN CART',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.6,
+                      color: scheme.onSurfaceVariant,
+                    )),
+                Text(updating ? '…' : '$quantity', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: canIncrease ? 'Increase quantity' : 'Maximum stock reached',
+            onPressed: canIncrease ? onIncrease : null,
+            icon: const Icon(Icons.add_rounded, size: 20),
+          ),
+        ],
       ),
     );
   }

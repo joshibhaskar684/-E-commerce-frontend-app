@@ -19,13 +19,15 @@ This README covers everything needed to set it up and run it **on a real Android
 6. [One-time setup (phone)](#-one-time-setup-phone)
 7. [Start the backend](#-start-the-backend)
 8. [Run the app on the phone (step by step)](#-run-the-app-on-the-phone-step-by-step)
-9. [Alternative: connect over Wi-Fi instead of USB](#-alternative-connect-over-wi-fi-instead-of-usb)
-10. [Where to configure what](#-where-to-configure-what)
-11. [API reference (same as the website)](#-api-reference-same-as-the-website)
-12. [Build a release APK](#-build-a-release-apk)
-13. [Troubleshooting](#-troubleshooting)
-14. [Known backend gaps](#-known-backend-gaps)
-15. [Command cheat-sheet](#-command-cheat-sheet)
+9. [Orders & payments (Razorpay) setup](#-orders--payments-razorpay-setup)
+10. [Test every feature on the phone (checklist)](#-test-every-feature-on-the-phone-checklist)
+11. [Alternative: connect over Wi-Fi instead of USB](#-alternative-connect-over-wi-fi-instead-of-usb)
+12. [Where to configure what](#-where-to-configure-what)
+13. [API reference (same as the website)](#-api-reference-same-as-the-website)
+14. [Build a release APK](#-build-a-release-apk)
+15. [Troubleshooting](#-troubleshooting)
+16. [Known backend gaps](#-known-backend-gaps)
+17. [Command cheat-sheet](#-command-cheat-sheet)
 
 ---
 
@@ -36,13 +38,17 @@ This README covers everything needed to set it up and run it **on a real Android
 | **Home** | Brand header + search, auto-playing banners, category shortcuts, "Top in Electronics" / "Trending in Fashion" rows, infinite "Explore all products" grid, AI promo | `GET /products/page`, `GET /products/page/category/main` |
 | **Categories** | Category tree with a left rail and sub-category chips; falls back to the website's featured categories if the tree is empty | `GET /products/category/tree` |
 | **Search** | Live suggestions (400 ms debounce like the website), recent searches, popular searches | `GET /products/suggestions`, `GET /products/page/query/main` |
-| **Product list** | 2-column grid, infinite scroll, pull-to-refresh, sort (price / discount), skeleton loaders | `/products/page*` |
-| **Product details** | Swipeable image gallery with pinch-zoom, price & discount, stock, offers, delivery/returns, colour, seller, description, specifications, ratings, **Add to cart / Buy now** | `GET /products/{id}`, `POST /cart/item/add` |
-| **Cart** | Quantity stepper, remove, clear cart, price details (subtotal, discount, delivery, GST 18%, total) | `GET /cart`, `PUT /cart/item`, `DELETE /cart/item/{id}`, `DELETE /cart/clear` |
-| **Checkout** | Delivery address (saved on phone), order summary, pay online via Razorpay link | `POST /api/payments/{id}` |
+| **Product list** | Promo strip, category chips (All, Clothing, Footwear, …), 2-column grid, infinite scroll, pull-to-refresh, sort (Relevance / Price: Low to High / Price: High to Low / Biggest Discount), "N products" count, skeleton loaders | `/products/page*` |
+| **Product details** | Swipeable gallery with pinch-zoom, price & discount, "Only N left in stock", **Add to cart → "Added to your cart" sheet**, **in-cart − / + stepper** (stops at stock), "2 in your cart · 5 items total" notice, Buy now, delivery & services, coupons for this order, colour, seller, description, specifications, ratings with **All reviews / Rate product** | `GET /products/{id}`, `POST /cart/item/add`, `PUT /cart/item`, `DELETE /cart/item/{id}` |
+| **Cart** | Units count, − / + that update instantly and save after 0.6 s ("Saving..."), stock limit per product ("Only N in stock"), remove, clear cart, order summary (price, discount, delivery, taxes & GST, total, "You will save ₹X"), trust badges | `GET /cart`, `PUT /cart/item`, `DELETE /cart/item/{id}`, `DELETE /cart/clear`, `GET /products/{id}` (stock) |
+| **Checkout** | 3 steps like the website: **1. Delivery address** (saved addresses + addresses from past orders, add new, Home/Work, default), **2. Review items**, **3. Payment** (UPI / Card / Net banking / Wallet through the **Razorpay checkout inside the app**, or **Cash on Delivery** with a captcha), coupons (QUICK50, WELCOME10, FREESHIP), retry a pending payment, order success page | `POST /order`, `POST /payment/initiate`, `POST /payment/verify`, `GET /payment/poll/{orderId}`, `POST /order/{id}/cancel` |
+| **My Orders** | Search (product name or order ID), status chips (All / On the way / Delivered / Cancelled), time filter, order cards with Invoice, Track package, Cancel order (with reason), Buy again, Rate & review | `GET /order/user`, `POST /order/{id}/cancel` |
+| **Order details** | Status, delivery progress timeline (Ordered → Confirmed → Shipped → Out for Delivery → Delivered), items, price details, delivery address, payment, invoice (copy to clipboard), cancel, rate your experience, need help | `GET /order/{id}` |
+| **Reviews** | Rating summary with star filter bars, % recommend, aspect scores, customer photos with a viewer, search, "With Photos" / "Verified Buyers" filters, sort, helpful 👍/👎 votes, seller responses, **Write a Review** form (same sample reviews as the website) | – (in memory, like the website) |
+| **Help & Policies** | All 9 website policies inside the app (privacy, terms, shipping, returns, refund, cancellation, cookies, payment & security, disclaimer) with links between them and an email/website contact block | – |
 | **Auth** | Login and sign up with the website's validation rules; JWT kept in encrypted storage; auto-logout when the token expires | `POST /auth/login`, `POST /auth/signup` |
-| **Account** | Profile (name, email, mobile, role), orders, wishlist, theme (system/light/dark), **Server settings**, policies, logout | `GET /auth/profile` |
-| **Wishlist** | Heart button on every product; saved on the phone | – (local) |
+| **Account** | "Welcome back, Name", profile card, **Personal information** (full name, email, mobile or "Not provided"), **Shortcuts** (My Orders, My Cart, Wishlist, Help & Policies, Ask AI), theme (system/light/dark), **Server settings**, logout | `GET /auth/profile` |
+| **Wishlist** | Heart on every product (asks you to log in first, like the website); wishlist page with prices, % off, "Saved 12 Dec", **Move to cart**, remove, summary (saved items, you save, total value); saved on the phone **per user** | – (local, like the website's `localStorage`) |
 | **Ayira AI** | Streaming shopping-assistant chat (same AI endpoint as the website) | `POST https://ai.vhbuyio.in/api/chat` |
 | **Look & feel** | Brand yellow `#FBBB02` + navy `#17283C` from the logo, Jost font (same as the website), dark mode, logo launcher icon and splash screen | – |
 
@@ -59,7 +65,8 @@ This README covers everything needed to set it up and run it **on a real Android
 | `<img>` | [`cached_network_image`](https://pub.dev/packages/cached_network_image) | Product images with disk cache |
 | Jost font | [`google_fonts`](https://pub.dev/packages/google_fonts) | Same font as the website |
 | Skeleton cards | [`shimmer`](https://pub.dev/packages/shimmer) | Loading placeholders |
-| `router.push(payment_link_url)` | [`url_launcher`](https://pub.dev/packages/url_launcher) | Opens Razorpay/policy pages |
+| Razorpay `checkout.js` | [`razorpay_flutter`](https://pub.dev/packages/razorpay_flutter) | Razorpay's native checkout window (UPI apps, cards, net banking, wallets) inside the app |
+| `<a href="mailto:…">` | [`url_launcher`](https://pub.dev/packages/url_launcher) | Opens the support email and website links on the policy pages |
 | – | [`intl`](https://pub.dev/packages/intl) | ₹1,09,999 formatting |
 | – | `flutter_launcher_icons`, `flutter_native_splash` (dev) | Generate icon + splash from the logo |
 
@@ -85,29 +92,48 @@ app/
 │   │   ├── theme/app_theme.dart      ← light/dark theme, font
 │   │   └── utils/                    ← ₹ formatting, form validators, JWT decoding
 │   ├── models/                       ← ProductSummary, ProductDetail, Cart, CategoryNode, Page, Profile
+│   │   ├── order.dart                ←   Order, OrderItem, OrderAddress, status/payment labels
+│   │   ├── payment.dart              ←   pay options, PaymentInfo, 🎟️ coupons (QUICK50 …) (edit me)
+│   │   ├── address.dart              ←   SavedAddress + list of Indian states
+│   │   ├── review.dart               ←   Review, ReviewStats, sort options
 │   │   └── home_data.dart            ← 🏠 home banners, categories, popular searches (edit me)
+│   ├── data/
+│   │   ├── policies.dart             ← 📄 text of the 9 policy pages (copied from the website)
+│   │   └── sample_reviews.dart       ←   the website's sample reviews
 │   ├── services/                     ← one class per backend service (mirror of website redux actions)
 │   │   ├── auth_service.dart         ←   LoginUser / RegisterUser / GetUser
 │   │   ├── product_service.dart      ←   getProducts / …withCategory / …withQuery / details / tree
 │   │   ├── cart_service.dart         ←   GET/POST/PUT/DELETE /cart…
-│   │   ├── payment_service.dart      ←   CreatePayment / VerifyPayment
+│   │   ├── order_service.dart        ←   POST /order, GET /order/user, GET /order/{id}, cancel
+│   │   ├── payment_service.dart      ←   POST /payment/initiate, /payment/verify, GET /payment/poll
+│   │   ├── razorpay_checkout.dart    ←   opens the Razorpay window, returns success/failure
 │   │   └── ai_chat_service.dart      ←   streaming AI chat (SSE)
 │   ├── providers/                    ← app state (mirror of website reducers)
 │   │   ├── auth_provider.dart        ←   login state, profile, logout
-│   │   ├── cart_provider.dart        ←   cart, auto-reload on login
-│   │   ├── wishlist_provider.dart    ←   local wishlist
+│   │   ├── cart_provider.dart        ←   cart, delayed quantity saves, stock limits
+│   │   ├── checkout_provider.dart    ←   order + payment steps of the checkout
+│   │   ├── orders_provider.dart      ←   My Orders list, details, cancel
+│   │   ├── address_provider.dart     ←   saved addresses (per user, on the phone)
+│   │   ├── wishlist_provider.dart    ←   wishlist (per user, on the phone)
+│   │   ├── reviews_provider.dart     ←   reviews + helpful votes (in memory)
 │   │   ├── settings_provider.dart    ←   server URL + theme (saved on phone)
 │   │   ├── paged_products.dart       ←   infinite-scroll helper
 │   │   └── shell_controller.dart     ←   bottom-tab switching
-│   ├── screens/                      ← UI pages (home, categories, search, products, cart,
-│   │                                     checkout, auth, account, ai, shell) + routes.dart
-│   └── widgets/                      ← reusable UI (ProductCard, NetImage, PriceRow, skeletons, …)
+│   ├── screens/                      ← UI pages + routes.dart (all navigation)
+│   │   ├── checkout/                 ←   checkout_screen (3 steps), address_form, order_success_screen
+│   │   ├── account/                  ←   account, orders, order_details, wishlist, server settings
+│   │   ├── reviews/reviews_screen.dart
+│   │   ├── policies/policies_screen.dart ← policy list + one policy page
+│   │   └── …                         ←   home, categories, search, products, cart, auth, ai, shell
+│   └── widgets/                      ← reusable UI (ProductCard, NetImage, PriceRow, skeletons,
+│                                         shop_widgets: promo strip, status pills, stars, trust badges)
 ├── assets/
 │   ├── images/logo.jpg, logo_mark.png, logo_symbol.png   ← logo (from "shared image.jpg")
 │   └── icon/app_icon*.png, splash*.png                   ← sources for launcher icon & splash
 ├── android/
 │   └── app/
 │       ├── build.gradle.kts          ← applicationId, minSdk, signing
+│       ├── proguard-rules.pro        ← keeps Razorpay classes in release builds
 │       └── src/main/
 │           ├── AndroidManifest.xml   ← app name "Quick", INTERNET permission
 │           └── res/xml/network_security_config.xml  ← allows http:// to your PC
@@ -124,7 +150,15 @@ app/
 | `src/redux-store/products/action.js` | `lib/services/product_service.dart` |
 | `src/redux-store/Categories/action.js` | `ProductService.getCategoryTree()` |
 | `src/redux-store/cart/action.js` | `lib/services/cart_service.dart` + `lib/providers/cart_provider.dart` |
-| `src/redux-store/checkout/action.js` | `lib/services/payment_service.dart` |
+| `src/redux-store/checkout/action.js` | `lib/services/order_service.dart`, `payment_service.dart` + `lib/providers/checkout_provider.dart` |
+| `app/(public)/(account)/account/checkout/page.jsx` | `lib/screens/checkout/checkout_screen.dart` (+ `address_form.dart`, `order_success_screen.dart`) |
+| `src/redux-store/Order/action.js` | `lib/services/order_service.dart` + `lib/providers/orders_provider.dart` |
+| `app/(public)/(account)/account/orders/page.jsx`, `orders/[orderId]/page.jsx` | `lib/screens/account/orders_screen.dart`, `order_details_screen.dart`, `order_widgets.dart` |
+| `src/redux-store/address/action.js` | `lib/providers/address_provider.dart` |
+| `src/redux-store/wishList/action.js`, `account/wishlist/page.jsx` | `lib/providers/wishlist_provider.dart`, `lib/screens/account/wishlist_screen.dart` |
+| `components/Reviews/ReviewsComponent.jsx` (`/products/reviews`) | `lib/screens/reviews/reviews_screen.dart`, `lib/providers/reviews_provider.dart` |
+| `app/(public)/policy/**` | `lib/data/policies.dart` + `lib/screens/policies/policies_screen.dart` |
+| `account/profile/page.jsx` | `lib/screens/account/account_screen.dart` |
 | `src/components/ModalAi/AiModal.jsx` | `lib/services/ai_chat_service.dart` + `lib/screens/ai/ai_chat_screen.dart` |
 | `src/proxy.js` (protect `/account`) | `AppRoutes.ensureLoggedIn()` in `lib/screens/routes.dart` |
 | `components/Home/...CategoryData.js`, `Carsoule.js` | `lib/models/home_data.dart` |
@@ -157,6 +191,7 @@ The backend runs on **your PC**. The app runs on **your phone**. On the phone, `
  │                     /auth/**     → lb://AUTH-SERVICE      (8080)    │
  │                     /products/** → lb://PRODUCTS-SERVICE  (8081)    │
  │                     /cart/**     → lb://CART-SERVICE      (8083)    │
+ │                     /order/**, /payment/** → CART-SERVICE (see ⚠️)  │
  │                              │  asks Eureka (8761) where it runs    │
  │                              ▼                                      │
  │                   Microservice → MySQL / MongoDB / Kafka            │
@@ -362,6 +397,117 @@ If more than one device is connected, pick one with `flutter run -d <device-id>`
 
 ---
 
+## 💳 Orders & payments (Razorpay) setup
+
+Orders and payments live **inside CartService** (`backend/CartService/CartServiceApp`, packages
+`OrderService` and `PaymentService`). The app calls them exactly like the website's
+`redux-store/checkout/action.js` and `redux-store/Order/action.js`.
+
+### 1. Add the gateway routes (one time, ⚠️ needed by the website too)
+
+The API Gateway currently forwards only `/auth/**`, `/products/**` and `/cart/**`. Without two more
+routes, **My Orders**, **Checkout** and **Order details** get `404` through port 8085.
+
+Open `backend/ApiGateway/v2/gateway/src/main/java/ApiGateway/Configuration/CorsGlobalConfig.java`
+and add these two routes next to the `cart-service` route:
+
+```java
+                .route("order-service", r -> r.path("/order/**")
+                        .uri("lb://CART-SERVICE"))
+                .route("payment-service", r -> r.path("/payment/**")
+                        .uri("lb://CART-SERVICE"))
+```
+
+Restart the gateway, then check it **on the PC** (use a real token from `POST /auth/login`):
+
+```powershell
+curl.exe -H "Authorization: Bearer <your token>" http://localhost:8085/order/user
+```
+
+`[]` or a JSON list means the route works. `404` means the gateway wasn't restarted.
+
+### 2. Give CartService your Razorpay **test** keys
+
+1. Log in to the Razorpay Dashboard and switch to **Test mode** (toggle at the top).
+2. *Account & Settings → API Keys → Generate Test Key*. You get a **Key Id** (`rzp_test_…`) and a
+   **Key Secret**.
+3. Set them as environment variables for CartService (IntelliJ: *Run → Edit Configurations →
+   CartServiceApp → Environment variables*), next to `MANGO_DB_URI`, `RS256_PUBLIC_KEY`, `KAFKA_SERVER_PORT`:
+
+   | Variable | Value | Needed? |
+   |---|---|---|
+   | `RAZORPAY_KEY_ID` | `rzp_test_…` | ✅ yes |
+   | `RAZORPAY_KEY_SECRET` | the test secret | ✅ yes (CartService checks the payment signature with it) |
+   | `RAZORPAY_WEBHOOK_SECRET` | any value | optional — Razorpay's servers can't reach `localhost`, so the app confirms payments with `/payment/verify` and `/payment/poll` instead |
+
+4. Restart CartService.
+
+> 🔒 The **Key Secret stays on the backend**. The app never contains a Razorpay key: it receives
+> the public Key Id from `POST /payment/initiate` for each payment.
+
+### 3. What happens when you tap "Pay ₹X" (online payment)
+
+```
+ App (checkout_screen.dart)               CartService (via gateway :8085)            Razorpay
+ ─────────────────────────                ──────────────────────────────             ────────
+ 1. POST /order  {address, items, PREPAID} ─► creates the order (PLACED, payment PENDING)
+ 2. POST /payment/initiate {orderId, UPI…} ─► creates a Razorpay order ───────────────► order_…
+                                          ◄── {gatewayOrderId, razorpayKeyId, amount}
+ 3. razorpay_flutter opens the checkout window (UPI apps / card / net banking / wallet) ──►
+                                          ◄────────────── payment id + signature ──────────────
+ 4. POST /payment/verify {orderId, razorpayOrderId, razorpayPaymentId, razorpaySignature}
+                                          ─► checks the signature with RAZORPAY_KEY_SECRET
+                                          ◄── SUCCESS → order CONFIRMED, cart items removed
+ 5. If step 4 is unclear: GET /payment/poll/{orderId} (5 tries, every 3 s)
+ 6. "Payment successful!" page → View order details / Continue shopping
+```
+
+* **Cash on Delivery:** only step 1 (with `COD`), then the app empties the cart, same as the website.
+  You must type the 3-digit captcha first.
+* **You close the Razorpay window:** the order stays *Payment pending*. The checkout button
+  changes to **Retry payment of ₹X**, which reuses the same order (no duplicate order). If you
+  change the address, the items, the coupon, or switch between online payment and Cash on
+  Delivery, the old unpaid order is cancelled with the remark "Replaced by an updated checkout"
+  and a new one is created (website behaviour).
+
+### 4. Test payments on the phone (no real money)
+
+With **test keys**, the Razorpay window shows a *Test mode* banner and no money moves:
+
+* **UPI:** enter `success@razorpay` (payment succeeds) or `failure@razorpay` (payment fails).
+* **Cards / net banking / wallets:** use the test card numbers from the Razorpay docs page
+  *"Test Card Details"*; for net banking and wallets the test bank page has **Success** and
+  **Failure** buttons.
+
+Then open **Account → My Orders**: the order shows *Payment successful* (or *Payment pending* /
+*Payment failed*).
+
+---
+
+## 🧪 Test every feature on the phone (checklist)
+
+Do this once after `adb reverse tcp:8085 tcp:8085` and `flutter run`, with the backend running and
+the gateway routes from the section above added.
+
+| # | Where | Do this | You should see |
+|---|---|---|---|
+| 1 | Home → *View all* / Categories | Open a category, tap the **chips** (All, Clothing, Footwear, …), open **Sort** | List reloads per chip; "N products"; sort labels like the website |
+| 2 | Any product | Tap ♥ while **logged out** | "Please login first to save items to your wishlist" + **LOGIN** |
+| 3 | Product page (logged in) | **Add to cart** | "Added to your cart" sheet with *Items in cart* and *This item subtotal* |
+| 4 | Product page | Use **− IN CART +** | Quantity changes; "+" stops at the stock; green "N in your cart · M items total" bar |
+| 5 | Product page | **All reviews**, then **Rate product** | Reviews page for that product; the *Write a Review* form opens |
+| 6 | Cart tab | Tap **+** quickly a few times | Number changes at once, "Saving..." then saved; "Only N in stock" at the limit |
+| 7 | Cart tab | **Proceed to checkout** | Step 1 *Delivery address* (form opens if you have no address yet) |
+| 8 | Checkout | Add an address → **Save and deliver here** → **Continue to payment** → apply `QUICK50` | Steps tick off; coupon discount in the summary |
+| 9 | Checkout → Payment | Choose **Cash on Delivery**, type the captcha, **Confirm order** | "Order placed!" page; cart is empty |
+| 10 | Checkout → Payment | Choose **UPI**, **Pay ₹X**, use `success@razorpay` | Razorpay window → "Payment successful!" page |
+| 11 | Account → My Orders | Search, status chips, time filter | Orders filter correctly |
+| 12 | An order | **Track package**, **Invoice → Copy invoice**, **Cancel order** (pick a reason) | Timeline sheet; invoice copied; "Order #N cancelled successfully" |
+| 13 | Account → Wishlist | **Move to cart**, remove | Item moves to the cart; summary updates |
+| 14 | Account → Help & Policies | Open a policy, tap a link inside it, tap **Email** | Policy pages open in the app; the email app opens |
+
+---
+
 ## 📶 Alternative: connect over Wi-Fi instead of USB
 
 Use this if you want to unplug the phone after installing the app.
@@ -404,7 +550,17 @@ services on `127.0.0.1` inside the PC.
 | API paths (`/auth/login`, `/cart`, …) | `lib/config/api_endpoints.dart` | Change here if a backend route changes |
 | Request timeouts | `lib/config/app_config.dart` → `connectTimeout`, `receiveTimeout` | |
 | Products per page | `lib/config/app_config.dart` → `pageSize` | Website uses 12 |
-| Website / policy links | `lib/config/app_config.dart` → `websiteUrl`, `policyUrl` | |
+| Website link (About, Razorpay logo) | `lib/config/app_config.dart` → `websiteUrl` | |
+| **Razorpay keys** | **Backend** env vars `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` on CartService | The app has no key; it gets the Key Id from `POST /payment/initiate` |
+| Razorpay window (shop name, colour, logo) | `lib/screens/checkout/checkout_screen.dart` → `_razorpayOptions` | Same values as the website (`Quick`, `#2874f0`, `/QuickLogo.png`) |
+| Payment options shown at checkout | `lib/models/payment.dart` → `enum PayOption` | Backend names: `UPI`, `CREDIT_CARD`, `NET_BANKING`, `WALLET`, `COD` |
+| Coupons (`QUICK50`, `WELCOME10`, `FREESHIP`) | `lib/models/payment.dart` → `Coupons` | Same rules as the website checkout |
+| Order status / payment labels, delivery estimate (3 days) | `lib/models/order.dart` → `OrderLabels` | |
+| Cancel reasons | `lib/screens/account/order_widgets.dart` → `cancelReasons` | |
+| Policy pages text, support email | `lib/data/policies.dart` | Copied from the website `app/(public)/policy/**` |
+| Sample reviews | `lib/data/sample_reviews.dart` | Same 6 reviews as the website |
+| Indian states in the address form | `lib/models/address.dart` → `indianStates` | |
+| Release-build keep rules | `android/app/proguard-rules.pro` | Razorpay rules; Flutter adds this file automatically |
 | Request logging (`[API] → …`) | `lib/core/network/api_client.dart` | Only printed in debug builds |
 | Error messages shown to users | `lib/core/network/api_client.dart` → `_defaultMessage` | |
 | Brand colours | `lib/core/theme/app_colors.dart` | Sampled from the logo |
@@ -447,8 +603,16 @@ All paths go to the API Gateway (`<baseUrl>` = `http://localhost:8085`). 🔒 = 
 | `PUT /cart/item` | 🔒 | `{productId, quantity}` | Cart | Quantity stepper |
 | `DELETE /cart/item/{productId}` | 🔒 | – | Cart | Remove item |
 | `DELETE /cart/clear` | 🔒 | – | Cart | Clear cart |
-| `POST /api/payments/{id}` | 🔒 | – | `{payment_link_url, …}` | Checkout |
-| `GET /api/payments?razorpay_payment_id&razorpay_payment_link_id&razorpay_payment_link_status&purchase_id` | 🔒 | – | verification result | `PaymentService.verifyPayment` (for the payment callback) |
+| `POST /order` | 🔒 | `{paymentMethod, discountAmount, shippingCharge, taxAmount, addressSnapshot:{fullName, phoneNumber, houseNumber, street, landmark, city, state, country, pincode, addressType, …}, items:[{productId, productName, productImages, price, originalPrice, quantity, discountAmount, subtotal}]}` | `Order` (`id`, `orderNumber`, `orderStatus`, `paymentStatus`, …) | Checkout |
+| `GET /order/user` | 🔒 | – | `[Order]` | My Orders, saved addresses |
+| `GET /order/{orderId}` | 🔒 | – | `Order` with items + status history | Order details, after payment |
+| `POST /order/{orderId}/cancel?remarks=…` | 🔒 | – | `Order` | Cancel order, replace an unpaid order |
+| `POST /payment/initiate` | 🔒 | `{orderId, paymentMethod, currency:"INR"}` | `{gatewayOrderId, razorpayKeyId, totalAmount, currency, paymentStatus, …}` | Checkout (online) |
+| `POST /payment/verify` | 🔒 | `{orderId, razorpayOrderId, razorpayPaymentId, razorpaySignature, paymentMethod}` | `{paymentStatus:"SUCCESS", …}` | After the Razorpay window |
+| `GET /payment/poll/{orderId}` | 🔒 | – | `{paymentStatus}` | Waiting for confirmation |
+
+> ⚠️ `/order/**` and `/payment/**` need the two gateway routes from
+> [Orders & payments setup](#-orders--payments-razorpay-setup), step 1.
 | `POST https://ai.vhbuyio.in/api/chat` | – | `{messages:[{role, content}]}`, `Accept: text/event-stream` | SSE `data: {"type":"delta","text":"…"}` | Ayira AI |
 
 ---
@@ -466,6 +630,10 @@ A release build keeps the saved **Server settings** URL, so set it in the app (o
 `--dart-define=API_BASE_URL=…`). It is signed with the debug key for now; create an upload
 keystore before publishing to the Play Store (<https://docs.flutter.dev/deployment/android>).
 
+Release builds shrink the code with R8. `android/app/proguard-rules.pro` keeps the Razorpay
+classes; without it the Razorpay window can fail to open in a release APK (debug builds are not
+affected).
+
 ---
 
 ## 🩺 Troubleshooting
@@ -480,8 +648,14 @@ keystore before publishing to the Play Store (<https://docs.flutter.dev/deployme
 | `503 Service Unavailable` | The gateway is up but the target service isn't registered in Eureka yet. Check <http://localhost:8761> and wait ~30 s. |
 | Login says **Invalid email or password** | Wrong credentials, or the user doesn't exist in this database. Sign up first (the very first user becomes ADMIN, per `MyUserServices.createUser`). |
 | Logged out automatically | The JWT expires after 7 days (`JwtUtil`). The app logs out when it expires; log in again. |
-| **Add to cart fails with "Product not found" / server error** | Backend bug, see [Known backend gaps](#-known-backend-gaps) #1. |
-| Checkout says **Payment unavailable** | PaymentService isn't implemented yet, see [Known backend gaps](#-known-backend-gaps) #2. |
+| **Add to cart says "Product not found"** | CartService only knows products it received through Kafka (`ProductEventConsumer`). Start Kafka **before** creating products, or re-save the product so the event is sent again. |
+| **My Orders: "Couldn't load your orders"**, checkout fails with 404 | The gateway has no `/order/**` and `/payment/**` routes yet, see [Orders & payments setup](#-orders--payments-razorpay-setup) step 1. |
+| Checkout: **"Online payment is not available right now"** | CartService has no Razorpay keys: set `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` (step 2 of the setup) and restart it. Cash on Delivery still works. |
+| Razorpay window shows **"Payment not completed. Your order is saved…"** | You closed the window or the payment failed. Open checkout again and tap **Retry payment of ₹X**. |
+| Paid, but the order still says *Payment pending* | `/payment/verify` couldn't reach CartService (tunnel gone?). Pull down on **My Orders** to refresh; the app also polls `/payment/poll/{orderId}`. In the Razorpay Dashboard check the payment under *Transactions*. |
+| Razorpay works in debug but not in the **release** APK | Make sure `android/app/proguard-rules.pro` exists, then `flutter clean` and build again. |
+| Wishlist / saved addresses disappeared | They are saved **on the phone per user** (no backend API yet). Uninstalling the app or *Clear data* removes them; logging in as another user shows that user's list. |
+| My review disappeared after restarting the app | Reviews are kept in memory only, exactly like the website (there is no reviews API yet). |
 | No search suggestions | `/products/suggestions` doesn't exist in ProductService yet; search itself still works. |
 | Product images don't show | Image URLs must be full `http(s)://` URLs the **phone** can reach. A URL like `http://localhost:9000/...` points to the phone itself. Use public URLs (S3/CDN), or `adb reverse` that port too. |
 | Xiaomi: `INSTALL_FAILED_USER_RESTRICTED` | Developer options → enable **Install via USB** (and accept the prompt on the phone during install). |
@@ -495,32 +669,19 @@ keystore before publishing to the Play Store (<https://docs.flutter.dev/deployme
 
 These are backend issues (not in this app) that affect both the app and the website:
 
-1. **Add to cart always fails.** In
-   `backend/CartService/.../Service/CartService.java → addItem()`:
-   ```java
-   if(!newItem.getProductId().equals(productsdataSnapshotRepository.findByProductId(newItem.getProductId()))){
-       throw new RuntimeException("Product not found");
-   }
-   ```
-   `findByProductId` returns an `Optional<ProductsdataSnapshot>`, and a `String` never equals an
-   `Optional`, so this always throws. The intended check is:
-   ```java
-   if (!productsdataSnapshotRepository.existsByProductId(newItem.getProductId())) {
-       throw new RuntimeException("Product not found");
-   }
-   ```
-   (The snapshot is filled by `ProductEventConsumer` through Kafka, so Kafka must be running when
-   products are created.) The website's `AddToCartRequest` calls a non-existent
-   `GET /cart/getuser`; the app calls the real `POST /cart/item/add` endpoint.
-2. **Payments / orders.** `backend/PaymentService` and `backend/OrderService` are empty, and the
-   gateway has no route for `/api/**`. The app already calls `POST /api/payments/{id}` exactly
-   like the website and opens `payment_link_url`. It will work once the service exists and a
-   gateway route for `/api/payments/**` is added. Until then checkout shows a clear
-   "Payment unavailable" message, and **My Orders** stays empty.
-3. **Search suggestions**: `GET /products/suggestions` isn't implemented in ProductService yet.
-4. **Wishlist & addresses** have no backend API yet, so the app saves them on the phone.
-5. **Profile role**: `/auth/profile` doesn't return `role`; the app reads it from the JWT `roles`
+1. **Gateway routes for orders and payments.** `CorsGlobalConfig.java` in the API Gateway routes
+   only `/auth/**`, `/products/**` and `/cart/**`, but the order and payment controllers
+   (`/order/**`, `/payment/**`) live in CartService. Add the two routes shown in
+   [Orders & payments setup](#-orders--payments-razorpay-setup), step 1.
+2. **Search suggestions**: `GET /products/suggestions` isn't implemented in ProductService yet.
+3. **Wishlist, saved addresses and reviews** have no backend API yet. Like the website, the app
+   keeps the wishlist and addresses on the device (per user; addresses from your past orders are
+   added automatically) and keeps reviews in memory, starting from the website's sample reviews.
+4. **Profile role**: `/auth/profile` doesn't return `role`; the app reads it from the JWT `roles`
    claim instead.
+
+> ✅ Fixed in the backend: `CartService.addItem()` used to compare a `String` with an `Optional`, so
+> add-to-cart always failed. It now checks `product.isEmpty()`.
 
 ---
 

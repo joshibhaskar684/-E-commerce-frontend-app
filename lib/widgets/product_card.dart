@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/theme/app_colors.dart';
 import '../models/product.dart';
 import '../providers/wishlist_provider.dart';
+import '../screens/account/wishlist_screen.dart';
 import '../screens/routes.dart';
 import 'net_image.dart';
 import 'price_row.dart';
@@ -66,15 +67,7 @@ class ProductCard extends StatelessWidget {
                       right: 4,
                       child: _WishButton(
                         active: wished,
-                        onTap: () {
-                          final added = context.read<WishlistProvider>().toggle(product);
-                          ScaffoldMessenger.of(context)
-                            ..hideCurrentSnackBar()
-                            ..showSnackBar(SnackBar(
-                              content: Text(added ? 'Added to wishlist' : 'Removed from wishlist'),
-                              duration: const Duration(seconds: 1),
-                            ));
-                        },
+                        onTap: () => toggleWishlist(context, product),
                       ),
                     ),
                   ],
